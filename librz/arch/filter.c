@@ -124,6 +124,37 @@ static void replaceWords(char *s, const char *k, const char *v) {
 }
 
 /**
+ * \brief Returns the compiled regex that finds the next number, which compiles once for each of the two modes
+ * because a disassembly calls the filter for every instruction.
+ */
+static RzRegex *number_regex(bool ansi) {
+	static RzRegex *regexes[2] = { NULL, NULL };
+	if (!regexes[ansi]) {
+		// In both modes the number must not directly follow a visible '\w', '.' or
+		// '*' character, so that number fragments inside identifiers are never
+		// picked up. This matters for flag names inserted earlier (case labels
+		// like case.<switch-address>.<case-number>, see issue #4238) and for the
+		// default stack variable/argument names (var_78h, arg_10h), whose
+		// hex-offset tail is NOT a numeric literal. Without this rule in the
+		// ansi mode, the colored opstr tokenizes e.g. "var_78h" into separately
+		// colored "var", "_" and "78h" segments, the "78h" tail is picked up as
+		// a number token and evaluated, which both breaks the identifier and
+		// makes RzNum warn about the deprecated trailing-'h' base suffix on
+		// every colored disassembly line.
+		const char *search = (ansi ? "((?:[^\\w.*\x1b]|^)(?:\x1b\\[[0-9;]*m)+(?<number>(0x[a-fA-F0-9]+)|\\d+))" :
+					   // The exclusion pattern [^\w.*] excludes all numbers with a '\w', '.' and '*' prefix.
+					   // This is only done because the previous parsing did it like this.
+					   // And not doing it, breaks substitutions from before.
+					   // Because previously inserted flag names in the opstr, can contain numbers
+					   // (e.g. case labels like: case.<switch-address>.<case-number>).
+				// See: https://github.com/rizinorg/rizin/issues/4238 for more details of this problem.
+				"(([^\\w.*]|^)(?<number>(0x[a-fA-F0-9]+)|\\d+))");
+		regexes[ansi] = rz_regex_new(search, RZ_REGEX_EXTENDED, RZ_REGEX_DEFAULT, NULL);
+	}
+	return regexes[ansi];
+}
+
+/**
  * \brief Returns a pointer to the next number (hex and decimal) in the string.
  * This function ignores numbers from ansi excape codes.
  * It also ignroes numbers with a prefix of: '\w', '*', '.'.
@@ -134,40 +165,20 @@ static void replaceWords(char *s, const char *k, const char *v) {
  */
 static char *find_next_number(char *str) {
 	rz_return_val_if_fail(str, NULL);
-	bool ansi = false;
-	if (rz_regex_contains("\x1b\\[[0-9;]*m", str, RZ_REGEX_ZERO_TERMINATED, RZ_REGEX_EXTENDED, 0)) {
-		ansi = true;
+	// A text without an escape character has no color codes, so only a colored text pays for the regex.
+	bool ansi = strchr(str, '\x1b') && rz_regex_contains("\x1b\\[[0-9;]*m", str, RZ_REGEX_ZERO_TERMINATED, RZ_REGEX_EXTENDED, 0);
+	RzRegex *re = number_regex(ansi);
+	if (!re) {
+		return NULL;
 	}
-	// In both modes the number must not directly follow a visible '\w', '.' or
-	// '*' character, so that number fragments inside identifiers are never
-	// picked up. This matters for flag names inserted earlier (case labels
-	// like case.<switch-address>.<case-number>, see issue #4238) and for the
-	// default stack variable/argument names (var_78h, arg_10h), whose
-	// hex-offset tail is NOT a numeric literal. Without this rule in the
-	// ansi mode, the colored opstr tokenizes e.g. "var_78h" into separately
-	// colored "var", "_" and "78h" segments, the "78h" tail is picked up as
-	// a number token and evaluated, which both breaks the identifier and
-	// makes RzNum warn about the deprecated trailing-'h' base suffix on
-	// every colored disassembly line.
-	const char *search = (ansi ? "((?:[^\\w.*\x1b]|^)(?:\x1b\\[[0-9;]*m)+(?<number>(0x[a-fA-F0-9]+)|\\d+))" :
-				   // The exclusion pattern [^\w.*] excludes all numbers with a '\w', '.' and '*' prefix.
-				   // This is only done because the previous parsing did it like this.
-				   // And not doing it, breaks substitutions from before.
-				   // Because previously inserted flag names in the opstr, can contain numbers
-				   // (e.g. case labels like: case.<switch-address>.<case-number>).
-			// See: https://github.com/rizinorg/rizin/issues/4238 for more details of this problem.
-			"(([^\\w.*]|^)(?<number>(0x[a-fA-F0-9]+)|\\d+))");
-	RzRegex *re = rz_regex_new(search, RZ_REGEX_EXTENDED, RZ_REGEX_DEFAULT, NULL);
 	RzPVector *match = rz_regex_match_first(re, str, RZ_REGEX_ZERO_TERMINATED, 0, RZ_REGEX_DEFAULT);
 	if (rz_pvector_empty(match)) {
 		rz_pvector_free(match);
-		rz_regex_free(re);
 		return NULL;
 	}
 	RzRegexMatch *m = rz_pvector_at(match, rz_regex_get_group_idx_by_name(re, "number"));
 	char *number_ptr = str + m->start;
 	rz_pvector_free(match);
-	rz_regex_free(re);
 	return number_ptr;
 }
 

@@ -319,17 +319,21 @@ static char *subvar_stack(RzParse *p, RzAnalysisOp *op, RZ_NULLABLE RzAnalysisFu
 		group_idx_addend = 3;
 	}
 
-	RzRegex *var_re = rz_regex_new(re_str, RZ_REGEX_EXTENDED | RZ_REGEX_CASELESS, 0, NULL);
+	// Compiles the regex of each syntax once because a disassembly substitutes the variables of every instruction.
+	static RzRegex *var_regexes[2] = { NULL, NULL };
+	RzRegex **cached = &var_regexes[att ? 1 : 0];
+	if (!*cached) {
+		*cached = rz_regex_new(re_str, RZ_REGEX_EXTENDED | RZ_REGEX_CASELESS, 0, NULL);
+	}
+	RzRegex *var_re = *cached;
 	if (!var_re) {
 		return tstr;
 	}
 	RzPVector *matches = rz_regex_match_first(var_re, tstr, RZ_REGEX_ZERO_TERMINATED, 0, RZ_REGEX_DEFAULT);
 	if (!matches || rz_pvector_empty(matches)) {
-		rz_regex_free(var_re);
 		rz_pvector_free(matches);
 		return tstr;
 	}
-	rz_regex_free(var_re);
 
 	rz_return_val_if_fail(rz_pvector_len(matches) > group_idx_reg, tstr);
 	RzRegexMatch *match = rz_pvector_at(matches, group_idx_reg);
